@@ -292,41 +292,39 @@ def _sync_sheet(name: str, template: dict) -> None:
         logger.warning("Sheet %s has no usable rows, keeping existing data", name)
         return
 
-    fhash = hashlib.md5(response.content).hexdigest()
-    # a template edit (wording, fields) must reapply even when the sheet itself didn't change
-    thash = hashlib.md5(json.dumps(template, sort_keys=True).encode()).hexdigest()
-    # rows are upserted in order in batches, so the last row having both hashes means the
-    # previous sync finished; any other row could be from a sync that died partway
-    last = collection.get(ids=[f"{name}_sheet_{len(rows) - 1}"])
-    last_meta = last["metadatas"][0] if last["ids"] else {}
-    if last_meta.get("file_hash") == fhash and last_meta.get("template_hash") == thash:
-        logger.info("Sheet %s unchanged (%s rows)", name, len(rows))
-        return
+    # the id is a hash of what's stored, so only new or edited rows are embedded: redoing every
+    # row for one edit ran the e2-micro out of memory
+    items = {}
+    for row in rows:
+        document = render_row(row, template)
+        metadata = {
+            "source": source,
+            "type": "sheet",
+            **{field: row[field].lower() for field in template["fields"]},
+        }
+        key = json.dumps([document, metadata], sort_keys=True).encode()
+        items[f"{name}_sheet_{hashlib.md5(key).hexdigest()}"] = (document, metadata)
 
     # upsert before deleting leftovers, so searches never see an empty sheet and a failed
     # upsert leaves the old rows in place
     old_ids = set(collection.get(where={"source": {"$eq": source}})["ids"])
-    new_ids = [f"{name}_sheet_{i}" for i in range(len(rows))]
-    documents = [render_row(row, template) for row in rows]
-    metadatas = [
-        {
-            "source": source,
-            "type": "sheet",
-            "file_hash": fhash,
-            "template_hash": thash,
-            "chunk": i,
-            **{field: row[field].lower() for field in template["fields"]},
-        }
-        for i, row in enumerate(rows)
-    ]
+    new_ids = [i for i in items if i not in old_ids]
+    stale_ids = old_ids - set(items)
+    if not new_ids and not stale_ids:
+        logger.info("Sheet %s unchanged (%s rows)", name, len(items))
+        return
+
     # embedding runs per upsert call; small batches keep the e2-micro's peak memory low
-    for start in range(0, len(rows), UPSERT_BATCH_SIZE):
-        end = start + UPSERT_BATCH_SIZE
-        collection.upsert(documents=documents[start:end], ids=new_ids[start:end], metadatas=metadatas[start:end])
-    stale_ids = old_ids - set(new_ids)
+    for start in range(0, len(new_ids), UPSERT_BATCH_SIZE):
+        batch = new_ids[start:start + UPSERT_BATCH_SIZE]
+        documents, metadatas = zip(*(items[i] for i in batch))
+        collection.upsert(documents=list(documents), ids=batch, metadatas=list(metadatas))
     if stale_ids:
         collection.delete(ids=list(stale_ids))
-    logger.info("Loaded sheet %s (%s rows, removed %s stale)", name, len(rows), len(stale_ids))
+    logger.info(
+        "Loaded sheet %s (%s rows, embedded %s, removed %s stale)",
+        name, len(items), len(new_ids), len(stale_ids),
+    )
 
 
 def load_personal_notes():
