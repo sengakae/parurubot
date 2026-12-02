@@ -95,8 +95,6 @@ def test_render_row_real_link_fits_search_preview():
 
 # --- sync_sheet ---
 
-import hashlib
-
 import requests
 
 URL = "https://docs.google.com/spreadsheets/d/x/export?format=csv"
@@ -180,12 +178,10 @@ def sync(monkeypatch, **kwargs):
 def test_sync_loads_one_chunk_per_row(monkeypatch, coll):
     content = csv_bytes("Kintaro", "Danbo")
     get = sync(monkeypatch, content=content)
-    assert sorted(coll.items) == ["vancouver_food_sheet_0", "vancouver_food_sheet_1"]
-    doc, meta = coll.items["vancouver_food_sheet_0"]
+    assert len(coll.items) == 2
+    doc, meta = next(iter(coll.items.values()))
     assert doc == notes.render_row(notes.sheet_rows(content.decode(), FOOD)[0], FOOD)
     assert meta == {"source": "sheet:vancouver_food", "type": "sheet",
-                    "file_hash": hashlib.md5(content).hexdigest(), "chunk": 0,
-                    "template_hash": meta["template_hash"],
                     "area": "vancouver", "region": "japanese", "cuisine": "noodles", "price": "$"}
     assert get.calls[0][1]["timeout"] == 30
 
@@ -193,7 +189,7 @@ def test_sync_loads_one_chunk_per_row(monkeypatch, coll):
 def test_sync_decodes_utf8_ignoring_guessed_encoding(monkeypatch, coll):
     content = (HEADER + "Vancouver,Kintaro,Japanese,Noodles,¢,,\n").encode("utf-8")
     sync(monkeypatch, content=content, encoding="ISO-8859-1")
-    doc, _ = coll.items["vancouver_food_sheet_0"]
+    [(doc, _)] = coll.items.values()
     assert "price ¢" in doc
     assert "Â" not in doc
 
@@ -208,8 +204,55 @@ def test_sync_unchanged_hash_does_nothing(monkeypatch, coll):
 def test_sync_replaces_when_rows_shrink(monkeypatch, coll):
     sync(monkeypatch, content=csv_bytes("Kintaro", "Danbo", "Horin"))
     sync(monkeypatch, content=csv_bytes("Marutama"))
-    assert list(coll.items) == ["vancouver_food_sheet_0"]
-    assert coll.items["vancouver_food_sheet_0"][0].startswith("Marutama")
+    [(doc, _)] = coll.items.values()
+    assert doc.startswith("Marutama")
+
+
+def upserted_docs(monkeypatch, coll, **kwargs):
+    docs = []
+    real_upsert = coll.upsert
+
+    def recording_upsert(documents, ids, metadatas):
+        docs.extend(documents)
+        real_upsert(documents=documents, ids=ids, metadatas=metadatas)
+
+    monkeypatch.setattr(coll, "upsert", recording_upsert)
+    sync(monkeypatch, **kwargs)
+    return docs
+
+
+def test_sync_embeds_only_new_rows_when_others_shift(monkeypatch, coll):
+    # re-embedding all 199 rows for one edit ran the VM out of memory
+    sync(monkeypatch, content=csv_bytes("Kintaro", "Danbo"))
+    docs = upserted_docs(monkeypatch, coll, content=csv_bytes("Marutama", "Kintaro", "Danbo"))
+    assert [d.split(":")[0] for d in docs] == ["Marutama"]
+    assert len(coll.items) == 3
+
+
+def test_sync_reembeds_row_when_only_a_filter_field_changes(monkeypatch, coll):
+    # fields can matter even when the rendered text is the same
+    sync(monkeypatch, content=csv_bytes("Kintaro"))
+    template = {**FOOD_WITH_URL, "fields": ["area"]}
+    notes.sync_sheet("vancouver_food", template)
+    [(_, meta)] = coll.items.values()
+    assert meta == {"source": "sheet:vancouver_food", "type": "sheet", "area": "vancouver"}
+
+
+def test_sync_removes_a_deleted_row_without_embedding(monkeypatch, coll):
+    sync(monkeypatch, content=csv_bytes("Kintaro", "Danbo"))
+    assert upserted_docs(monkeypatch, coll, content=csv_bytes("Danbo")) == []
+    assert len(coll.items) == 1
+
+
+def test_sync_ignores_duplicate_rows(monkeypatch, coll):
+    # Chroma rejects duplicate ids in one upsert
+    assert len(upserted_docs(monkeypatch, coll, content=csv_bytes("Kintaro", "Kintaro"))) == 1
+
+
+def test_sync_replaces_rows_stored_under_old_positional_ids(monkeypatch, coll):
+    coll.items["vancouver_food_sheet_0"] = ("old", {"source": "sheet:vancouver_food", "type": "sheet"})
+    sync(monkeypatch, content=csv_bytes("Kintaro"))
+    assert len(coll.items) == 1 and "vancouver_food_sheet_0" not in coll.items
 
 
 def test_sync_leaves_other_sources_alone(monkeypatch, coll):

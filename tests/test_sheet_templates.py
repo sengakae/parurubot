@@ -111,10 +111,10 @@ def test_sync_all_syncs_each_template(tmp_path, coll, get_calls):
     write(tmp_path, "books.json", TOY)
     write(tmp_path, "films.json", FILMS)
     notes.sync_all_sheets(tmp_path)
-    assert coll.items["books_sheet_0"][1]["source"] == "sheet:books"
-    assert coll.items["films_sheet_0"][1]["source"] == "sheet:films"
-    assert coll.items["films_sheet_0"][0] == "Alien by Scott (1979)"
-    assert coll.items["books_sheet_0"][1]["author"] == "herbert"
+    by_source = {meta["source"]: (doc, meta) for doc, meta in coll.items.values()}
+    assert set(by_source) == {"sheet:books", "sheet:films"}
+    assert by_source["sheet:films"][0] == "Alien by Scott (1979)"
+    assert by_source["sheet:books"][1]["author"] == "herbert"
 
 
 def test_sync_all_removes_deleted_template(tmp_path, coll, get_calls):
@@ -137,7 +137,7 @@ def test_sync_all_bad_template_does_not_stop_others(tmp_path, coll, get_calls):
     write(tmp_path, "bad.json", "{")
     write(tmp_path, "books.json", TOY)
     notes.sync_all_sheets(tmp_path)
-    assert "books_sheet_0" in coll.items
+    assert any(m["source"] == "sheet:books" for _, m in coll.items.values())
 
 
 def test_sync_all_missing_folder_deletes_nothing(tmp_path, coll, get_calls):
@@ -188,7 +188,7 @@ def test_sync_all_wrong_type_template_does_not_stop_others(tmp_path, coll, get_c
     write(tmp_path, "bad.json", {**TOY, "columns": ["title"]})
     write(tmp_path, "books.json", TOY)
     notes.sync_all_sheets(tmp_path)
-    assert "books_sheet_0" in coll.items
+    assert any(m["source"] == "sheet:books" for _, m in coll.items.values())
 
 
 def test_sync_reapplies_when_template_changes(tmp_path, coll, get_calls):
@@ -196,4 +196,4 @@ def test_sync_reapplies_when_template_changes(tmp_path, coll, get_calls):
     notes.sync_all_sheets(tmp_path)
     write(tmp_path, "books.json", {**TOY, "row": ["{title}", " - {author}"]})
     notes.sync_all_sheets(tmp_path)
-    assert coll.items["books_sheet_0"][0] == "Dune - Herbert"
+    assert [doc for doc, _ in coll.items.values()] == ["Dune - Herbert"]
