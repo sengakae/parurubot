@@ -91,6 +91,8 @@ discord-bot/
 │   ├── remindme.py       # Scheduled reminders (persistent)
 │   ├── memories.py       # Memory learning and !aboutme
 │   └── update.py         # Owner-only git pull + service restart
+├── dashboard/              # Django admin dashboard (own venv and requirements)
+├── deploy/                 # systemd unit for the dashboard
 ├── utils/                  # Utility modules
 │   ├── ai.py             # AI chat and summarization
 │   ├── tools.py          # Tools the AI chat can call
@@ -197,9 +199,47 @@ discord-bot/
   - Compares the commit hash before and after the pull; if nothing changed, reports "up to date" and skips the restart
   - Installs `requirements.txt` with the repository's `venv` Python only when that file changed; on GCP, the service should also launch with `venv/bin/python`. If installation fails or times out, the service is not restarted
   - Shows progress in an embed, with the old and new commit and a `git diff --stat` of changed files while the update runs; the final "Update complete" embed keeps the version and dependencies but drops the diffstat
+  - When anything under `dashboard/` changed, installs `dashboard/requirements.txt` (only if it changed), runs `migrate` and `collectstatic`, and restarts `parurubot-dashboard.service` before the bot restarts. If any of these fail or time out, the bot is not restarted
   - Restarts the `parurubot.service` systemd unit via a scoped, passwordless `sudo systemctl restart` rule
   - Only usable by the Discord user ID set as `OWNER_ID` in `.env`; ignored silently for anyone else
-  - Requires a sudoers rule (`/etc/sudoers.d/parurubot`) granting the bot's system user passwordless permission to restart only `parurubot.service`
+  - Requires a sudoers rule (`/etc/sudoers.d/parurubot`) granting the bot's system user passwordless permission to restart only `parurubot.service` and `parurubot-dashboard.service`; the rule allows exactly those two restart commands:
+
+    ```
+    <user> ALL=(root) NOPASSWD: /usr/bin/systemctl restart parurubot.service, /usr/bin/systemctl restart parurubot-dashboard.service
+    ```
+
+## Admin dashboard
+
+A Django admin site in `dashboard/` for editing memories, quotes, task lists, signup sheets and reminders from a browser. Edits are written to Postgres and a trigger notifies the bot, so the Discord messages update live. It listens on `127.0.0.1:8000` only and is not exposed publicly.
+
+Saving a signup sheet page overwrites signups made in Discord while the page was open, so reload before editing a busy sheet.
+
+Before the first `!update` that includes the dashboard, complete the one-time setup below and widen the sudoers rule (see Bot Deployment). The pull advances the checkout first, so if the dashboard step fails, a retried `!update` reports "up to date" and does not restart the bot. In that case fix the dashboard, then restart both services by hand: `sudo systemctl restart parurubot-dashboard.service parurubot.service`.
+
+One-time setup on the server:
+
+1. Create its own virtual environment and install its dependencies:
+   ```bash
+   python3 -m venv dashboard/venv
+   dashboard/venv/bin/pip install -r dashboard/requirements.txt
+   ```
+2. Add `DJANGO_SECRET_KEY=<random-secret>` to `.env`
+3. Run the bot once so it creates the `dashboard` schema and the Postgres triggers
+4. Load `.env`, then migrate, collect static files and create a login:
+   ```bash
+   set -a; . ./.env; set +a
+   dashboard/venv/bin/python dashboard/manage.py migrate
+   dashboard/venv/bin/python dashboard/manage.py collectstatic --noinput
+   dashboard/venv/bin/python dashboard/manage.py createsuperuser
+   ```
+5. Install and start the service (edit `User=` in the unit file to match `parurubot.service` first):
+   ```bash
+   sudo cp deploy/parurubot-dashboard.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now parurubot-dashboard
+   ```
+
+To open it, tunnel the port from your machine with `ssh -L 8000:localhost:8000 <instance>`, then visit `http://localhost:8000/admin`.
 
 ## Configuration
 
@@ -257,4 +297,4 @@ async def setup(bot):
 - Personal notes in the `notes/` folder are indexed but not automatically shared
 - Database credentials should be kept secure
 - `OWNER_ID` gates the `!update` command; keep it in `.env` rather than hardcoded, since it controls who can trigger a git pull and service restart
-- The sudoers rule for `!update` should be scoped to exactly `systemctl restart parurubot.service` — avoid granting broader sudo access to the bot's system user
+- The sudoers rule for `!update` should be scoped to exactly `systemctl restart parurubot.service` and `systemctl restart parurubot-dashboard.service` — avoid granting broader sudo access to the bot's system user

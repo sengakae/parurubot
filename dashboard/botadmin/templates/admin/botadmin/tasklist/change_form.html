@@ -1,0 +1,4 @@
+{% extends "admin/change_form.html" %}
+{% block after_field_sets %}
+{% include "admin/botadmin/items_fragment.html" with hint="Tick Delete to remove an item. Set Order numbers to reorder (up to 25 items, 200 characters each). Use the blank row to add one." %}
+{% endblock %}

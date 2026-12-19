@@ -1,0 +1,13 @@
+[Unit]
+Description=Parurubot admin dashboard
+After=network.target
+
+[Service]
+User=<user>
+WorkingDirectory=/home/sengakae/parurubot/dashboard
+EnvironmentFile=/home/sengakae/parurubot/.env
+ExecStart=/home/sengakae/parurubot/dashboard/venv/bin/gunicorn dashboard_site.wsgi --bind 127.0.0.1:8000 --workers 2
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
