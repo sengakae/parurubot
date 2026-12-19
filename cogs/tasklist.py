@@ -6,6 +6,7 @@ import discord
 from discord.ext import commands
 
 import db
+from utils.change_listener import partial_message
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +50,16 @@ async def _save_tasklist(view: "TaskListView") -> None:
     )
 
 
+_live_views: dict[int, "TaskListView"] = {}
+_open_editors: dict[int, "TaskListPublishedEditView"] = {}
+
+
 def _register_tasklist_view(bot: discord.Client, view: "TaskListView") -> None:
+    old = _live_views.get(view.message_id)
+    if old is not None and old is not view:
+        old.stop()
     bot.add_view(view)
+    _live_views[view.message_id] = view
 
 
 async def _publish_tasklist(
@@ -123,6 +132,10 @@ async def _start_published_edit(
         message_id=message_id,
         bot=bot,
     )
+    previous = _open_editors.get(message_id)
+    if previous is not None:
+        previous.stop()
+    _open_editors[message_id] = edit_view
 
     channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
     message = await channel.fetch_message(message_id)
@@ -476,6 +489,7 @@ class SaveTaskListButton(discord.ui.Button):
 
         if all_done:
             await db.delete_tasklist(view.message_id)
+            _live_views.pop(view.message_id, None)  # else resync would delete the finished message
 
             task_view = TaskListView(
                 view.author_name,
@@ -722,6 +736,7 @@ class TaskToggleButton(discord.ui.Button):
 
         if all_done:
             await db.delete_tasklist(view.message_id)
+            _live_views.pop(view.message_id, None)  # else resync would delete the finished message
 
             embed = view.build_embed()
             embed.color = discord.Color.green()
@@ -822,6 +837,54 @@ class TaskListCog(commands.Cog):
             _register_tasklist_view(self.bot, view)
         if stored_lists:
             logger.info("Restored %d persistent task list(s)", len(stored_lists))
+
+    async def _redraw(self, stored: dict) -> None:
+        view = TaskListView.from_stored(stored)
+        _register_tasklist_view(self.bot, view)
+        try:
+            message = await partial_message(
+                self.bot, stored["channel_id"], stored["message_id"]
+            )
+            await message.edit(embed=view.build_embed(), view=view)
+        except (discord.NotFound, discord.Forbidden) as exc:
+            logger.info("TaskList: could not edit %s: %s", stored["message_id"], exc)
+
+    async def _remove(self, channel_id: int, message_id: int) -> None:
+        view = _live_views.pop(message_id, None)
+        if view is not None:
+            view.stop()
+        try:
+            message = await partial_message(self.bot, channel_id, message_id)
+            await message.delete()
+        except (discord.NotFound, discord.Forbidden) as exc:
+            logger.info("TaskList: could not delete %s: %s", message_id, exc)
+
+    async def apply_db_change(self, op: str, data: dict) -> None:
+        """Follow a dashboard edit or delete of a checklist."""
+        message_id = data["id"]
+        editor = _open_editors.pop(message_id, None)
+        if editor is not None:
+            editor.stop()
+        stored = None if op == "DELETE" else await db.get_tasklist(message_id)
+        if stored is None:
+            await self._remove(data["channel_id"], message_id)
+        else:
+            await self._redraw(stored)
+
+    async def resync(self) -> None:
+        """Bring every checklist message in line with the database."""
+        stored_lists = await db.get_all_tasklists()
+        for stored in stored_lists:
+            await self.apply_db_change(
+                "UPDATE",
+                {"id": stored["message_id"], "channel_id": stored["channel_id"]},
+            )
+        stored_ids = {stored["message_id"] for stored in stored_lists}
+        for message_id, view in list(_live_views.items()):
+            if message_id not in stored_ids:
+                await self.apply_db_change(
+                    "DELETE", {"id": message_id, "channel_id": view.channel_id}
+                )
 
     @commands.command(
         name="tasklist",

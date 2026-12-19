@@ -17,6 +17,8 @@ class RemindMeCog(commands.Cog):
         self.bot = bot
         self._tasks: dict[int, asyncio.Task] = {}
         self._restored = False
+        self._firing: set[int] = set()  # ids mid-delivery/DB write; not safe to cancel
+        self._dirty: set[int] = set()  # firing ids changed from the dashboard
 
     def cog_unload(self):
         for task in self._tasks.values():
@@ -40,23 +42,50 @@ class RemindMeCog(commands.Cog):
         for row in rows:
             if row["id"] in self._tasks:
                 continue
-            remind_at = row["remind_at"]
-            if remind_at.tzinfo is None:
-                remind_at = remind_at.replace(tzinfo=timezone.utc)
-            else:
-                remind_at = remind_at.astimezone(timezone.utc)
-            self._schedule(
-                row["id"],
-                row["channel_id"],
-                row["user_id"],
-                row["message"],
-                remind_at,
-                row["recur_every"],
-                row["recur_anchor"],
-                row["recur_tz"],
-            )
+            self._schedule_row(row)
         if rows:
             logger.info("Restored %d reminder(s) from database", len(rows))
+
+    def _schedule_row(self, row):
+        remind_at = row["remind_at"]
+        if remind_at.tzinfo is None:
+            remind_at = remind_at.replace(tzinfo=timezone.utc)
+        else:
+            remind_at = remind_at.astimezone(timezone.utc)
+        self._schedule(
+            row["id"],
+            row["channel_id"],
+            row["user_id"],
+            row["message"],
+            remind_at,
+            row["recur_every"],
+            row["recur_anchor"],
+            row["recur_tz"],
+        )
+
+    async def apply_db_change(self, op: str, data: dict) -> None:
+        """Follow a dashboard edit: drop the old timer, then re-add from the row."""
+        if data["id"] in self._firing:
+            self._dirty.add(data["id"])
+            return
+        task = self._tasks.pop(data["id"], None)
+        if task is not None:
+            task.cancel()
+        if op == "DELETE":
+            return
+        row = await db.get_reminder(data["id"])
+        if row is not None:
+            self._schedule_row(row)
+
+    async def resync(self) -> None:
+        """Rebuild all timers from the database (after the listener reconnects)."""
+        for reminder_id, task in list(self._tasks.items()):
+            if reminder_id in self._firing:
+                self._dirty.add(reminder_id)  # stays in _tasks, so restore skips it
+            else:
+                task.cancel()
+                del self._tasks[reminder_id]
+        await self._restore_reminders()
 
     def _schedule(
         self,
@@ -77,25 +106,37 @@ class RemindMeCog(commands.Cog):
             if delay > 0:
                 await asyncio.sleep(delay)
 
-            try:
-                await self._deliver(channel_id, user_id, message)
-            except Exception:
-                logger.exception("Failed to deliver reminder %s", reminder_id)
-
-            self._tasks.pop(reminder_id, None)
+            # While firing, dashboard changes are deferred (see apply_db_change) so the
+            # delivery and its DB write are never cancelled half-way.
+            self._firing.add(reminder_id)
             next_at = None
+            dirty = False
             try:
-                if recur_every:
-                    next_at = next_occurrence(
-                        recur_anchor, recur_every, datetime.now(timezone.utc), recur_tz
-                    )
-                    await db.update_reminder_time(reminder_id, next_at)
-                else:
-                    await db.delete_reminder(reminder_id)
-            except Exception:
-                logger.exception("Failed to update reminder %s in database", reminder_id)
+                try:
+                    await self._deliver(channel_id, user_id, message)
+                except Exception:
+                    logger.exception("Failed to deliver reminder %s", reminder_id)
 
-            if next_at is not None:
+                try:
+                    if recur_every:
+                        next_at = next_occurrence(
+                            recur_anchor, recur_every, datetime.now(timezone.utc), recur_tz
+                        )
+                        await db.update_reminder_time(reminder_id, next_at)
+                    else:
+                        await db.delete_reminder(reminder_id)
+                except Exception:
+                    logger.exception("Failed to update reminder %s in database", reminder_id)
+            finally:
+                self._firing.discard(reminder_id)
+                self._tasks.pop(reminder_id, None)
+                dirty = reminder_id in self._dirty
+                self._dirty.discard(reminder_id)
+
+            if dirty:
+                # The dashboard changed this row meanwhile: its version wins.
+                await self.apply_db_change("UPDATE", {"id": reminder_id})
+            elif next_at is not None:
                 self._schedule(
                     reminder_id,
                     channel_id,

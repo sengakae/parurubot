@@ -5,6 +5,7 @@ import discord
 from discord.ext import commands
 
 import db
+from utils.change_listener import partial_message
 
 logger = logging.getLogger(__name__)
 
@@ -113,8 +114,15 @@ async def _update_signup(interaction: discord.Interaction, view: "SignupView") -
     await interaction.response.edit_message(embed=view.build_embed(), view=view)
 
 
+_live_views: dict[int, "SignupView"] = {}
+
+
 def _register_signup_view(bot: discord.Client, view: "SignupView") -> None:
+    old = _live_views.get(view.message_id)
+    if old is not None and old is not view:
+        old.stop()
     bot.add_view(view)
+    _live_views[view.message_id] = view
 
 
 async def _publish_signup(bot: discord.Client, view: "SignupView") -> None:
@@ -230,6 +238,7 @@ class DeleteSignupButton(discord.ui.Button):
         await db.delete_signup_sheet(view.message_id)
         await interaction.response.edit_message(embed=embed, view=view)
         view.stop()
+        _live_views.pop(view.message_id, None)
 
 
 class EndSignupButton(discord.ui.Button):
@@ -390,6 +399,51 @@ class SignupCog(commands.Cog):
             _register_signup_view(self.bot, view)
         if stored_sheets:
             logger.info("Restored %d signup sheet(s)", len(stored_sheets))
+
+    async def _redraw(self, stored: dict) -> None:
+        view = SignupView.from_stored(stored)
+        _register_signup_view(self.bot, view)
+        try:
+            message = await partial_message(
+                self.bot, stored["channel_id"], stored["message_id"]
+            )
+            await message.edit(embed=view.build_embed(), view=view)
+        except (discord.NotFound, discord.Forbidden) as exc:
+            logger.info("Signup: could not edit %s: %s", stored["message_id"], exc)
+
+    async def _remove(self, channel_id: int, message_id: int) -> None:
+        view = _live_views.pop(message_id, None)
+        if view is not None:
+            view.stop()
+        try:
+            message = await partial_message(self.bot, channel_id, message_id)
+            await message.delete()
+        except (discord.NotFound, discord.Forbidden) as exc:
+            logger.info("Signup: could not delete %s: %s", message_id, exc)
+
+    async def apply_db_change(self, op: str, data: dict) -> None:
+        """Follow a dashboard edit or delete of a signup sheet."""
+        message_id = data["id"]
+        stored = None if op == "DELETE" else await db.get_signup_sheet(message_id)
+        if stored is None:
+            await self._remove(data["channel_id"], message_id)
+        else:
+            await self._redraw(stored)
+
+    async def resync(self) -> None:
+        """Bring every signup sheet message in line with the database."""
+        stored_sheets = await db.get_all_signup_sheets()
+        for stored in stored_sheets:
+            await self.apply_db_change(
+                "UPDATE",
+                {"id": stored["message_id"], "channel_id": stored["channel_id"]},
+            )
+        stored_ids = {stored["message_id"] for stored in stored_sheets}
+        for message_id, view in list(_live_views.items()):
+            if message_id not in stored_ids:
+                await self.apply_db_change(
+                    "DELETE", {"id": message_id, "channel_id": view.channel_id}
+                )
 
     @commands.command(
         name="signup",

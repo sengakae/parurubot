@@ -11,10 +11,12 @@ OWNER_ID = int(os.getenv("OWNER_ID"))
 REPO_PATH = os.getenv("REPO_PATH", "/home/sengakae/parurubot")
 RESTART_FLAG_PATH = os.path.join(REPO_PATH, ".restart_flag.json")
 
+DASHBOARD_STEP = "Updating dashboard"
 STEPS = [
     "Pulling latest changes",
     "Checking for changes",
     "Installing dependencies",
+    DASHBOARD_STEP,
     "Restarting service",
 ]
 
@@ -33,6 +35,34 @@ def get_venv_python():
     if platform.system() == "Windows":
         return os.path.join(REPO_PATH, "venv", "Scripts", "python.exe")
     return os.path.join(REPO_PATH, "venv", "bin", "python")
+
+
+# HEAD has already advanced by the time the dashboard step runs, so a retry sees "up to date"
+DASHBOARD_RECOVERY = (
+    "Service was not restarted. Fix the dashboard and restart parurubot.service manually "
+    "(a retried !update will report up to date)."
+)
+
+
+def get_dashboard_python():
+    if platform.system() == "Windows":
+        return os.path.join(REPO_PATH, "dashboard", "venv", "Scripts", "python.exe")
+    return os.path.join(REPO_PATH, "dashboard", "venv", "bin", "python")
+
+
+def dashboard_changed(changed_files):
+    return any(f.startswith("dashboard/") for f in changed_files)
+
+
+def dashboard_commands(changed_files):
+    py = get_dashboard_python()
+    cmds = []
+    if "dashboard/requirements.txt" in changed_files:
+        cmds.append([py, "-m", "pip", "install", "-r", "dashboard/requirements.txt"])
+    cmds.append([py, "dashboard/manage.py", "migrate", "--noinput"])
+    cmds.append([py, "dashboard/manage.py", "collectstatic", "--noinput"])
+    cmds.append(["sudo", "systemctl", "restart", "parurubot-dashboard.service"])
+    return cmds
 
 
 # edge color and title per state of the status embed
@@ -203,8 +233,12 @@ class Update(commands.Cog):
             ["diff", "--name-only", f"{old_hash}..{new_hash}"]
         )
         dependencies_changed = "requirements.txt" in changed_files.stdout.splitlines()
-        update_steps = STEPS if dependencies_changed else [
-            step for step in STEPS if step != "Installing dependencies"
+        changed_list = changed_files.stdout.splitlines()
+        dashboard_updated = dashboard_changed(changed_list)
+        update_steps = [
+            step for step in STEPS
+            if (dependencies_changed or step != "Installing dependencies")
+            and (dashboard_updated or step != DASHBOARD_STEP)
         ]
 
         versions = {"old_hash": old_hash, "new_hash": new_hash}
@@ -265,6 +299,55 @@ class Update(commands.Cog):
                 )
                 return
             done_steps.append("Installing dependencies")
+
+        if dashboard_updated:
+            if not os.path.isfile(get_dashboard_python()):
+                await show(
+                    done_steps,
+                    steps=update_steps,
+                    state="failed",
+                    note=(
+                        f"Dashboard virtual environment not found at `{get_dashboard_python()}`. "
+                        + DASHBOARD_RECOVERY
+                    ),
+                    **versions,
+                )
+                return
+
+            await show(done_steps, DASHBOARD_STEP, steps=update_steps, **versions)
+            failed_note = "Dashboard update failed. " + DASHBOARD_RECOVERY
+            for cmd in dashboard_commands(changed_list):
+                try:
+                    process = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        cwd=REPO_PATH,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=600)
+                except OSError as e:
+                    await show(
+                        done_steps, steps=update_steps, state="failed",
+                        note=failed_note, error=f"{cmd[0]}: {e}", **versions,
+                    )
+                    return
+                except asyncio.TimeoutError:
+                    process.kill()
+                    await process.communicate()
+                    await show(
+                        done_steps, steps=update_steps, state="failed",
+                        note=failed_note, error="Timed out: " + " ".join(cmd[1:]),
+                        error_keep="tail", **versions,
+                    )
+                    return
+                if process.returncode != 0:
+                    await show(
+                        done_steps, steps=update_steps, state="failed", note=failed_note,
+                        error=(stderr or stdout).decode(errors="replace")[-1200:],
+                        error_keep="tail", **versions,
+                    )
+                    return
+            done_steps.append(DASHBOARD_STEP)
 
         deps = (
             "Installed from requirements.txt"

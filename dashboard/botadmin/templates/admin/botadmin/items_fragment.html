@@ -1,0 +1,22 @@
+{% with formset=adminform.form.items %}
+<fieldset class="module aligned">
+  <h2>Items</h2>
+  {{ formset.management_form }}
+  {{ formset.non_form_errors }}
+  <table>
+    <thead><tr>
+      {% for field in formset.empty_form.visible_fields %}<th>{{ field.label }}</th>{% endfor %}
+    </tr></thead>
+    <tbody>
+    {% for form in formset %}
+      <tr>
+        {% for field in form.visible_fields %}
+          <td>{{ field.errors }}{{ field }}{% if forloop.first %}{% for h in form.hidden_fields %}{{ h }}{% endfor %}{% endif %}</td>
+        {% endfor %}
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="help">{{ hint }}</p>
+</fieldset>
+{% endwith %}

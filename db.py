@@ -16,7 +16,13 @@ async def init_db():
     if not db_url:
         raise RuntimeError("DATABASE_URL is not set. Did you load .env?")
     
-    pool = await asyncpg.create_pool(dsn=db_url)
+    pool = await asyncpg.create_pool(
+        dsn=db_url,
+        server_settings={"application_name": "parurubot"},
+        # asyncpg opens 10 connections by default; each is a Postgres process using RAM on the 1 GB e2-micro
+        min_size=1,
+        max_size=4,
+    )
     async with pool.acquire() as conn:
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS quotes (
@@ -99,6 +105,39 @@ async def init_db():
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS memories_user_idx ON memories (guild_id, user_id)"
         )
+        async with conn.transaction():  # atomic so a dashboard write never lands with no trigger
+            await conn.execute("""
+                CREATE SCHEMA IF NOT EXISTS dashboard;
+
+                CREATE OR REPLACE FUNCTION notify_bot_change() RETURNS trigger AS $$
+                DECLARE
+                    rec jsonb;
+                BEGIN
+                    -- the bot's own writes (button clicks, fired reminders) must not echo back to it
+                    IF current_setting('application_name', true) = 'parurubot' THEN
+                        RETURN NULL;
+                    END IF;
+                    rec := to_jsonb(CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END);
+                    PERFORM pg_notify('bot_changes', json_build_object(
+                        'table', TG_TABLE_NAME,
+                        'op', TG_OP,
+                        'id', (rec ->> TG_ARGV[0])::bigint,
+                        'channel_id', (rec ->> 'channel_id')::bigint
+                    )::text);
+                    RETURN NULL;
+                END;
+                $$ LANGUAGE plpgsql;
+            """)
+            for table, key in (
+                ("reminders", "id"),
+                ("tasklists", "message_id"),
+                ("signup_sheets", "message_id"),
+            ):
+                await conn.execute(f"DROP TRIGGER IF EXISTS bot_change ON {table}")
+                await conn.execute(
+                    f"CREATE TRIGGER bot_change AFTER INSERT OR UPDATE OR DELETE ON {table} "
+                    f"FOR EACH ROW EXECUTE FUNCTION notify_bot_change('{key}')"
+                )
     schema_ready.set()
 
 
@@ -179,6 +218,11 @@ async def update_reminder_time(reminder_id, remind_at):
 async def get_reminder_by_code(code):
     async with pool.acquire() as conn:
         return await conn.fetchrow("SELECT * FROM reminders WHERE code = $1", code)
+
+
+async def get_reminder(reminder_id):
+    async with pool.acquire() as conn:
+        return await conn.fetchrow("SELECT * FROM reminders WHERE id = $1", reminder_id)
 
 
 async def get_user_reminders(user_id):
@@ -324,23 +368,32 @@ async def delete_signup_sheet(message_id):
         await conn.execute("DELETE FROM signup_sheets WHERE message_id = $1", message_id)
 
 
+def _signup_sheet_from_row(row) -> dict:
+    return {
+        "message_id": row["message_id"],
+        "channel_id": row["channel_id"],
+        "creator_id": row["creator_id"],
+        "creator_name": row["creator_name"],
+        "title": row["title"],
+        "cap": row["cap"],
+        "signups": _parse_int_keyed_json(row["signups"]),
+        "guest_counts": _parse_int_keyed_json(row["guest_counts"]),
+        "closed": row["closed"],
+    }
+
+
+async def get_signup_sheet(message_id):
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT * FROM signup_sheets WHERE message_id = $1", message_id
+        )
+        return _signup_sheet_from_row(row) if row else None
+
+
 async def get_all_signup_sheets():
     async with pool.acquire() as conn:
         rows = await conn.fetch("SELECT * FROM signup_sheets ORDER BY created_at")
-        return [
-            {
-                "message_id": row["message_id"],
-                "channel_id": row["channel_id"],
-                "creator_id": row["creator_id"],
-                "creator_name": row["creator_name"],
-                "title": row["title"],
-                "cap": row["cap"],
-                "signups": _parse_int_keyed_json(row["signups"]),
-                "guest_counts": _parse_int_keyed_json(row["guest_counts"]),
-                "closed": row["closed"],
-            }
-            for row in rows
-        ]
+        return [_signup_sheet_from_row(row) for row in rows]
 
 
 _MEMORY_COLUMNS = (

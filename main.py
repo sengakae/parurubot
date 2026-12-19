@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 from db import get_quote_by_key, init_db
 from history import add_message_to_history, get_channel_history
 from utils.ai import chat_with_ai, convert_pil_to_part
+from utils.change_listener import run_change_listener, run_worker
 from utils.identity import speaker_label, user_turn
 from utils.links import download_images, extract_youtube_urls, image_urls
 from utils.messages import split_message
@@ -27,6 +28,9 @@ logger = logging.getLogger("parurubot")
 load_dotenv()
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+
+listener_started = False
+_background_tasks: set = set()
 
 MAX_IMAGES = 10
 MAX_VIDEOS = 1
@@ -63,6 +67,15 @@ async def on_ready():
         import sys
 
         sys.exit(1)
+
+    global listener_started
+    if not listener_started:  # on_ready fires again on gateway reconnect
+        listener_started = True
+        queue = asyncio.Queue()
+        for coro in (run_worker(bot, queue), run_change_listener(bot, os.getenv("DATABASE_URL"), queue)):
+            task = asyncio.create_task(coro)
+            _background_tasks.add(task)  # strong ref so the task is not garbage-collected
+            task.add_done_callback(_background_tasks.discard)
 
     loop = asyncio.get_running_loop()
     await loop.run_in_executor(None, load_personal_notes)

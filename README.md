@@ -66,11 +66,12 @@ A feature-rich Discord bot built with Python and Discord.py, featuring AI-powere
    GEMINI_API_KEY=your_gemini_api_key
    OWNER_ID=your_discord_user_id
    REPO_PATH=/absolute/path/to/parurubot
+   DJANGO_SECRET_KEY=random_secret_for_the_admin_dashboard
    ```
 
 5. **Database Setup**
    - Ensure PostgreSQL is running and `DATABASE_URL` is set in `.env`
-   - On first run the bot creates tables for quotes, reminders, task lists, and signup sheets
+   - On first run the bot creates tables for quotes, reminders, task lists, signup sheets and memories, plus the `dashboard` schema and the triggers that tell the bot about dashboard edits
 
 6. **Run the bot**
    ```bash
@@ -91,6 +92,8 @@ discord-bot/
 │   ├── remindme.py       # Scheduled reminders (persistent)
 │   ├── memories.py       # Memory learning and !aboutme
 │   └── update.py         # Owner-only git pull + service restart
+├── dashboard/              # Django admin dashboard (own venv and requirements)
+├── deploy/                 # systemd unit for the dashboard
 ├── utils/                  # Utility modules
 │   ├── ai.py             # AI chat and summarization
 │   ├── tools.py          # Tools the AI chat can call
@@ -197,9 +200,85 @@ discord-bot/
   - Compares the commit hash before and after the pull; if nothing changed, reports "up to date" and skips the restart
   - Installs `requirements.txt` with the repository's `venv` Python only when that file changed; on GCP, the service should also launch with `venv/bin/python`. If installation fails or times out, the service is not restarted
   - Shows progress in an embed, with the old and new commit and a `git diff --stat` of changed files while the update runs; the final "Update complete" embed keeps the version and dependencies but drops the diffstat
+  - When anything under `dashboard/` changed, installs `dashboard/requirements.txt` (only if it changed), runs `migrate` and `collectstatic`, and restarts `parurubot-dashboard.service` before the bot restarts. If any of these fail or time out, the bot is not restarted
   - Restarts the `parurubot.service` systemd unit via a scoped, passwordless `sudo systemctl restart` rule
   - Only usable by the Discord user ID set as `OWNER_ID` in `.env`; ignored silently for anyone else
-  - Requires a sudoers rule (`/etc/sudoers.d/parurubot`) granting the bot's system user passwordless permission to restart only `parurubot.service`
+  - Requires a sudoers rule (`/etc/sudoers.d/parurubot`) granting the bot's system user passwordless permission to restart only `parurubot.service` and `parurubot-dashboard.service`; the rule allows exactly those two restart commands:
+
+    ```
+    <user> ALL=(root) NOPASSWD: /usr/bin/systemctl restart parurubot.service, /usr/bin/systemctl restart parurubot-dashboard.service
+    ```
+
+## Admin dashboard
+
+A Django admin site in `dashboard/` for editing memories, quotes, task lists, signup sheets and reminders from a browser. Edits are written to Postgres and a trigger notifies the bot, so the Discord messages update live. It listens on `127.0.0.1:8000` only and is not exposed publicly.
+
+Saving a signup sheet page overwrites signups made in Discord while the page was open, so reload before editing a busy sheet.
+
+To set it up, follow [Server setup](#server-setup-gcp-e2-micro) below. To open it, tunnel the port from your machine with `ssh -L 8000:localhost:8000 <instance>`, then visit `http://localhost:8000/admin/`.
+
+If the dashboard step of `!update` fails, the pull has already advanced the checkout, so a retried `!update` reports "up to date" and does not restart the bot. Fix the dashboard, then restart both services by hand: `sudo systemctl restart parurubot-dashboard.service parurubot.service`.
+
+## Server setup (GCP e2-micro)
+
+The bot, Postgres and the dashboard all run on one e2-micro instance (1 GB RAM). Run these steps in order on a fresh instance; `<user>` is the system user the bot runs as and `<repo>` is the checkout path (the same value as `REPO_PATH` in `.env`).
+
+1. **Add swap first.** GCP images have none, and installing the bot's dependencies can run a 1 GB machine out of memory:
+   ```bash
+   sudo fallocate -l 1G /swapfile
+   sudo chmod 600 /swapfile
+   sudo mkswap /swapfile
+   sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swappiness.conf
+   sudo sysctl --system
+   ```
+2. **Install Postgres** on the instance and create the database and role named in `DATABASE_URL`. Connect directly (no connection pooler): the dashboard's live updates rely on Postgres notifications. The role must be able to create tables, functions, triggers and the `dashboard` schema.
+3. **Clone the repo to `<repo>` and set up the bot:**
+   ```bash
+   python3 -m venv venv
+   venv/bin/pip install -r requirements.txt
+   ```
+4. **Configure.** Create `.env` as in [Installation](#installation), including `DJANGO_SECRET_KEY` and `REPO_PATH=<repo>`. `config.py` is gitignored, so copy it to the server by hand (and again whenever it changes; `!update` does not deploy it).
+5. **Install the bot service** as `/etc/systemd/system/parurubot.service`:
+   ```ini
+   [Unit]
+   Description=Parurubot
+   After=network.target postgresql.service
+
+   [Service]
+   User=<user>
+   WorkingDirectory=<repo>
+   ExecStart=<repo>/venv/bin/python main.py
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+   Then add the sudoers rule from [Bot Deployment](#bot-deployment) to `/etc/sudoers.d/parurubot` (edit with `sudo visudo -f /etc/sudoers.d/parurubot`), and start the bot. Its first start creates the tables, the `dashboard` schema and the Postgres triggers:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now parurubot
+   ```
+6. **Set up the dashboard** in its own virtual environment, with `.env` loaded:
+   ```bash
+   python3 -m venv dashboard/venv
+   dashboard/venv/bin/pip install -r dashboard/requirements.txt
+   set -a; . ./.env; set +a
+   dashboard/venv/bin/python dashboard/manage.py migrate
+   dashboard/venv/bin/python dashboard/manage.py collectstatic --noinput
+   dashboard/venv/bin/python dashboard/manage.py createsuperuser
+   ```
+7. **Install the dashboard service.** Set `User=` and the paths in `deploy/parurubot-dashboard.service` to match the bot service, then:
+   ```bash
+   sudo cp deploy/parurubot-dashboard.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now parurubot-dashboard
+   ```
+
+After this, `!update` deploys both the bot and the dashboard.
+
+**Memory.** The dashboard runs one gunicorn worker capped at 160 MB (`MemoryMax` in its unit file), and the kernel kills it before the bot or Postgres if memory runs out. The bot keeps at most 4 database connections. Check usage with `free -m` and `systemctl status parurubot parurubot-dashboard` (each shows its service's current memory).
 
 ## Configuration
 
@@ -257,4 +336,4 @@ async def setup(bot):
 - Personal notes in the `notes/` folder are indexed but not automatically shared
 - Database credentials should be kept secure
 - `OWNER_ID` gates the `!update` command; keep it in `.env` rather than hardcoded, since it controls who can trigger a git pull and service restart
-- The sudoers rule for `!update` should be scoped to exactly `systemctl restart parurubot.service` — avoid granting broader sudo access to the bot's system user
+- The sudoers rule for `!update` should be scoped to exactly `systemctl restart parurubot.service` and `systemctl restart parurubot-dashboard.service` — avoid granting broader sudo access to the bot's system user

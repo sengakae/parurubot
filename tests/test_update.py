@@ -132,7 +132,7 @@ def test_error_tail_keeps_last_line():
 import discord  # noqa: E402
 
 
-def run_update(monkeypatch, tmp_path, edit):
+def run_update(monkeypatch, tmp_path, edit, changed="a.py\n"):
     monkeypatch.setattr(up, "RESTART_FLAG_PATH", str(tmp_path / ".restart_flag.json"))
     hashes = iter(["7d306ddabc", "c0765abdef"])
 
@@ -143,7 +143,7 @@ def run_update(monkeypatch, tmp_path, edit):
             return NS(stdout=next(hashes) + "\n")
         if args[:2] == ["diff", "--stat"]:
             return NS(stdout=" a.py | 2 +-\n")
-        return NS(stdout="a.py\n")
+        return NS(stdout=changed)
 
     restarts = []
     monkeypatch.setattr(up, "run_git", run_git)
@@ -169,3 +169,32 @@ def test_restart_happens_even_if_status_edit_fails(monkeypatch, tmp_path):
     restarts = run_update(monkeypatch, tmp_path, edit)
     assert restarts == [["sudo", "systemctl", "restart", "parurubot.service"]]
     assert (tmp_path / ".restart_flag.json").exists()
+
+
+def test_dashboard_changed_only_for_dashboard_paths():
+    assert up.dashboard_changed(["dashboard/botadmin/admin.py"])
+    assert not up.dashboard_changed(["cogs/signup.py", "README.md"])
+
+
+def test_dashboard_commands_install_only_when_requirements_changed():
+    cmds = up.dashboard_commands(["dashboard/botadmin/admin.py"])
+    assert [c[-2:] for c in cmds[:2]] == [["migrate", "--noinput"], ["collectstatic", "--noinput"]]
+    assert cmds[-1] == ["sudo", "systemctl", "restart", "parurubot-dashboard.service"]
+    assert "install" in up.dashboard_commands(["dashboard/requirements.txt"])[0]
+
+
+def test_dashboard_oserror_fails_without_restart(monkeypatch, tmp_path):
+    embeds = []
+
+    async def edit(**kwargs):
+        embeds.append(kwargs["embed"])
+
+    async def boom(*a, **k):
+        raise FileNotFoundError("sudo")
+
+    monkeypatch.setattr(up.os.path, "isfile", lambda p: True)
+    monkeypatch.setattr(up.asyncio, "create_subprocess_exec", boom)
+    restarts = run_update(monkeypatch, tmp_path, edit, changed="dashboard/a.py\n")
+    assert restarts == []
+    assert embeds[-1].title == "Update failed"
+    assert "retried !update will report up to date" in embeds[-1].description
