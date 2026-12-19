@@ -6,6 +6,7 @@ import subprocess
 
 import discord
 from discord.ext import commands
+from dotenv import dotenv_values
 
 OWNER_ID = int(os.getenv("OWNER_ID"))
 REPO_PATH = os.getenv("REPO_PATH", "/home/sengakae/parurubot")
@@ -63,6 +64,13 @@ def dashboard_commands(changed_files):
     cmds.append([py, "dashboard/manage.py", "collectstatic", "--noinput"])
     cmds.append(["sudo", "systemctl", "restart", "parurubot-dashboard.service"])
     return cmds
+
+
+def dashboard_env():
+    """The bot's environment plus the current .env, so keys added after the bot started
+    (e.g. DJANGO_SECRET_KEY) still reach manage.py."""
+    fresh = dotenv_values(os.path.join(REPO_PATH, ".env"))
+    return {**os.environ, **{k: v for k, v in fresh.items() if v is not None}}
 
 
 # edge color and title per state of the status embed
@@ -321,6 +329,7 @@ class Update(commands.Cog):
                     process = await asyncio.create_subprocess_exec(
                         *cmd,
                         cwd=REPO_PATH,
+                        env=dashboard_env(),
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                     )

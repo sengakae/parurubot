@@ -198,3 +198,14 @@ def test_dashboard_oserror_fails_without_restart(monkeypatch, tmp_path):
     assert restarts == []
     assert embeds[-1].title == "Update failed"
     assert "retried !update will report up to date" in embeds[-1].description
+
+
+def test_dashboard_env_reads_keys_added_to_env_file_after_startup(monkeypatch, tmp_path):
+    # the bot loads .env once at startup; a key added later must still reach manage.py
+    (tmp_path / ".env").write_text("DJANGO_SECRET_KEY=added-later\nOWNER_ID=1\n")
+    monkeypatch.setattr(up, "REPO_PATH", str(tmp_path))
+    monkeypatch.delenv("DJANGO_SECRET_KEY", raising=False)
+    monkeypatch.setenv("PATH_MARKER", "kept")
+    env = up.dashboard_env()
+    assert env["DJANGO_SECRET_KEY"] == "added-later"
+    assert env["PATH_MARKER"] == "kept"
