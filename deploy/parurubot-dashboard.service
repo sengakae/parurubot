@@ -6,8 +6,14 @@ After=network.target
 User=<user>
 WorkingDirectory=/home/sengakae/parurubot/dashboard
 EnvironmentFile=/home/sengakae/parurubot/.env
-ExecStart=/home/sengakae/parurubot/dashboard/venv/bin/gunicorn dashboard_site.wsgi --bind 127.0.0.1:8000 --workers 2
+# e2-micro has 1 GB shared with Postgres and the bot: one worker is plenty for a single user,
+# and recycling it caps slow memory growth
+ExecStart=/home/sengakae/parurubot/dashboard/venv/bin/gunicorn dashboard_site.wsgi --bind 127.0.0.1:8000 --workers 1 --max-requests 500 --max-requests-jitter 50
 Restart=on-failure
+# the dashboard is expendable: cap it, and let the kernel kill it before the bot or Postgres
+MemoryHigh=120M
+MemoryMax=160M
+OOMScoreAdjust=500
 
 [Install]
 WantedBy=multi-user.target

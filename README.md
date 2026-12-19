@@ -241,6 +241,22 @@ One-time setup on the server:
 
 To open it, tunnel the port from your machine with `ssh -L 8000:localhost:8000 <instance>`, then visit `http://localhost:8000/admin`.
 
+### Memory on a small instance (e2-micro, 1 GB)
+
+The bot, Postgres and the dashboard share 1 GB. The dashboard runs one gunicorn worker capped at 160 MB (`MemoryMax` in the unit file), and the kernel kills it first if memory runs out. The bot keeps at most 4 database connections. GCP images have no swap by default, so add a 1 GB swap file as a safety net:
+
+```bash
+sudo fallocate -l 1G /swapfile
+sudo chmod 600 /swapfile
+sudo mkswap /swapfile
+sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swappiness.conf
+sudo sysctl --system
+```
+
+Check usage with `free -m` and `systemctl status parurubot-dashboard` (shows the service's current memory).
+
 ## Configuration
 
 ### Personal Notes

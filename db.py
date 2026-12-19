@@ -17,7 +17,11 @@ async def init_db():
         raise RuntimeError("DATABASE_URL is not set. Did you load .env?")
     
     pool = await asyncpg.create_pool(
-        dsn=db_url, server_settings={"application_name": "parurubot"}
+        dsn=db_url,
+        server_settings={"application_name": "parurubot"},
+        # asyncpg opens 10 connections by default; each is a Postgres process using RAM on the 1 GB e2-micro
+        min_size=1,
+        max_size=4,
     )
     async with pool.acquire() as conn:
         await conn.execute("""
