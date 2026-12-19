@@ -66,11 +66,12 @@ A feature-rich Discord bot built with Python and Discord.py, featuring AI-powere
    GEMINI_API_KEY=your_gemini_api_key
    OWNER_ID=your_discord_user_id
    REPO_PATH=/absolute/path/to/parurubot
+   DJANGO_SECRET_KEY=random_secret_for_the_admin_dashboard
    ```
 
 5. **Database Setup**
    - Ensure PostgreSQL is running and `DATABASE_URL` is set in `.env`
-   - On first run the bot creates tables for quotes, reminders, task lists, and signup sheets
+   - On first run the bot creates tables for quotes, reminders, task lists, signup sheets and memories, plus the `dashboard` schema and the triggers that tell the bot about dashboard edits
 
 6. **Run the bot**
    ```bash
@@ -214,48 +215,70 @@ A Django admin site in `dashboard/` for editing memories, quotes, task lists, si
 
 Saving a signup sheet page overwrites signups made in Discord while the page was open, so reload before editing a busy sheet.
 
-Before the first `!update` that includes the dashboard, complete the one-time setup below and widen the sudoers rule (see Bot Deployment). The pull advances the checkout first, so if the dashboard step fails, a retried `!update` reports "up to date" and does not restart the bot. In that case fix the dashboard, then restart both services by hand: `sudo systemctl restart parurubot-dashboard.service parurubot.service`.
+To set it up, follow [Server setup](#server-setup-gcp-e2-micro) below. To open it, tunnel the port from your machine with `ssh -L 8000:localhost:8000 <instance>`, then visit `http://localhost:8000/admin/`.
 
-One-time setup on the server:
+If the dashboard step of `!update` fails, the pull has already advanced the checkout, so a retried `!update` reports "up to date" and does not restart the bot. Fix the dashboard, then restart both services by hand: `sudo systemctl restart parurubot-dashboard.service parurubot.service`.
 
-1. Create its own virtual environment and install its dependencies:
+## Server setup (GCP e2-micro)
+
+The bot, Postgres and the dashboard all run on one e2-micro instance (1 GB RAM). Run these steps in order on a fresh instance; `<user>` is the system user the bot runs as and `<repo>` is the checkout path (the same value as `REPO_PATH` in `.env`).
+
+1. **Add swap first.** GCP images have none, and installing the bot's dependencies can run a 1 GB machine out of memory:
+   ```bash
+   sudo fallocate -l 1G /swapfile
+   sudo chmod 600 /swapfile
+   sudo mkswap /swapfile
+   sudo swapon /swapfile
+   echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swappiness.conf
+   sudo sysctl --system
+   ```
+2. **Install Postgres** on the instance and create the database and role named in `DATABASE_URL`. Connect directly (no connection pooler): the dashboard's live updates rely on Postgres notifications. The role must be able to create tables, functions, triggers and the `dashboard` schema.
+3. **Clone the repo to `<repo>` and set up the bot:**
+   ```bash
+   python3 -m venv venv
+   venv/bin/pip install -r requirements.txt
+   ```
+4. **Configure.** Create `.env` as in [Installation](#installation), including `DJANGO_SECRET_KEY` and `REPO_PATH=<repo>`. `config.py` is gitignored, so copy it to the server by hand (and again whenever it changes; `!update` does not deploy it).
+5. **Install the bot service** as `/etc/systemd/system/parurubot.service`:
+   ```ini
+   [Unit]
+   Description=Parurubot
+   After=network.target postgresql.service
+
+   [Service]
+   User=<user>
+   WorkingDirectory=<repo>
+   ExecStart=<repo>/venv/bin/python main.py
+   Restart=on-failure
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+   Then add the sudoers rule from [Bot Deployment](#bot-deployment) to `/etc/sudoers.d/parurubot` (edit with `sudo visudo -f /etc/sudoers.d/parurubot`), and start the bot. Its first start creates the tables, the `dashboard` schema and the Postgres triggers:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now parurubot
+   ```
+6. **Set up the dashboard** in its own virtual environment, with `.env` loaded:
    ```bash
    python3 -m venv dashboard/venv
    dashboard/venv/bin/pip install -r dashboard/requirements.txt
-   ```
-2. Add `DJANGO_SECRET_KEY=<random-secret>` to `.env`
-3. Run the bot once so it creates the `dashboard` schema and the Postgres triggers
-4. Load `.env`, then migrate, collect static files and create a login:
-   ```bash
    set -a; . ./.env; set +a
    dashboard/venv/bin/python dashboard/manage.py migrate
    dashboard/venv/bin/python dashboard/manage.py collectstatic --noinput
    dashboard/venv/bin/python dashboard/manage.py createsuperuser
    ```
-5. Install and start the service (edit `User=` in the unit file to match `parurubot.service` first):
+7. **Install the dashboard service.** Set `User=` and the paths in `deploy/parurubot-dashboard.service` to match the bot service, then:
    ```bash
    sudo cp deploy/parurubot-dashboard.service /etc/systemd/system/
    sudo systemctl daemon-reload
    sudo systemctl enable --now parurubot-dashboard
    ```
 
-To open it, tunnel the port from your machine with `ssh -L 8000:localhost:8000 <instance>`, then visit `http://localhost:8000/admin`.
+After this, `!update` deploys both the bot and the dashboard.
 
-### Memory on a small instance (e2-micro, 1 GB)
-
-The bot, Postgres and the dashboard share 1 GB. The dashboard runs one gunicorn worker capped at 160 MB (`MemoryMax` in the unit file), and the kernel kills it first if memory runs out. The bot keeps at most 4 database connections. GCP images have no swap by default, so add a 1 GB swap file as a safety net:
-
-```bash
-sudo fallocate -l 1G /swapfile
-sudo chmod 600 /swapfile
-sudo mkswap /swapfile
-sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-echo 'vm.swappiness=10' | sudo tee /etc/sysctl.d/99-swappiness.conf
-sudo sysctl --system
-```
-
-Check usage with `free -m` and `systemctl status parurubot-dashboard` (shows the service's current memory).
+**Memory.** The dashboard runs one gunicorn worker capped at 160 MB (`MemoryMax` in its unit file), and the kernel kills it before the bot or Postgres if memory runs out. The bot keeps at most 4 database connections. Check usage with `free -m` and `systemctl status parurubot parurubot-dashboard` (each shows its service's current memory).
 
 ## Configuration
 
