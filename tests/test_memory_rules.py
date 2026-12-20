@@ -458,3 +458,12 @@ def test_forget_dropped_when_message_does_not_point_at_owner():
     m = qmsg(1, author_id=TESS, content="not anymore")
     run(apply_ops([Op("forget", 1, memory_id=row)], context(m), store))
     assert row in store.rows
+
+
+def test_link_merge_skips_facts_the_person_already_has():
+    store = FakeStore()
+    run(store.add_memory(G, MILO, None, "fact", "plays croquet", False, MILO, None))
+    run(store.add_memory(G, None, "milo", "fact", "Plays croquet.", False, TESS, None))
+    run(store.add_memory(G, None, "milo", "fact", "hates cilantro", False, TESS, None))
+    run(store.link_name(G, "milo", MILO, TESS, None))
+    assert sorted(r["content"] for r in store.facts()) == ["hates cilantro", "plays croquet"]

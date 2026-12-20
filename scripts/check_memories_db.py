@@ -51,6 +51,14 @@ async def main():
 
         await db.delete_memory(fact_id)
         assert await db.get_memory(fact_id) is None
+
+        # merging a name drops floating facts the person already has
+        await db.add_memory(GUILD, 333, None, "fact", "plays croquet", False, 333, None)
+        await db.add_memory(GUILD, None, "milo", "fact", "Plays croquet.", False, 1, None)
+        await db.add_memory(GUILD, None, "milo", "fact", "hates cilantro", False, 1, None)
+        await db.link_name(GUILD, "milo", 333, 1, None)
+        facts = [m["content"] for m in await db.get_user_memories(GUILD, 333) if m["kind"] == "fact"]
+        assert sorted(facts) == ["hates cilantro", "plays croquet"], facts
         print("ok")
     finally:
         async with db.pool.acquire() as conn:
