@@ -12,7 +12,7 @@ from db import get_quote_by_key, init_db
 from history import add_message_to_history, get_channel_history
 from utils.ai import chat_with_ai, convert_pil_to_part
 from utils.change_listener import run_change_listener, run_worker
-from utils.identity import speaker_label, user_turn
+from utils.identity import replies_to, speaker_label, user_turn
 from utils.links import download_images, extract_youtube_urls, image_urls
 from utils.messages import split_message
 from utils.notes import load_personal_notes, search_personal_notes, sync_all_sheets
@@ -122,6 +122,11 @@ async def on_message(message):
             await handle_ai_chat(message)
             return
 
+    if replies_to(message, bot.user):
+        bot.dispatch("paruru_called", message)
+        await handle_ai_chat(message)
+        return
+
     message_content = message.content
 
     youtube_urls, stripped_text = extract_youtube_urls(message_content)
@@ -189,8 +194,10 @@ def build_history_context(history_messages, image_index=None, images=()):
 
 
 async def handle_ai_chat(message):
-    """Handle AI chat messages starting with 'paruru, '"""
-    cleaned_content = message.content[8:].strip()
+    """Handle AI chat: messages starting with 'paruru,' or replying to paruru"""
+    cleaned_content = message.content.strip()
+    if cleaned_content[:7].lower() == "paruru,":
+        cleaned_content = cleaned_content[7:].strip()
 
     try:
         channel_id = message.channel.id

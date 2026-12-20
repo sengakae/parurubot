@@ -8,7 +8,7 @@ import discord
 from discord.ext import commands
 
 import db
-from utils.identity import speaker_label
+from utils.identity import replies_to, speaker_label
 from utils.memory_learner import build_learner_prompt, extract_ops
 from utils.memory_queue import PendingQueue, QueuedMessage
 from utils.memory_rules import (LOCKED_NAMES, ApplyContext, apply_ops,
@@ -286,7 +286,7 @@ class MemoriesCog(commands.Cog):
                 reply_to_author_id=_reply_author_id(message),
                 created_at=message.created_at,
                 mention_names=_mention_names(message),
-                direct=is_direct(message.content),
+                direct=is_direct(message.content) or replies_to(message, self.bot.user),
             )
         )
 

@@ -11,6 +11,12 @@ def speaker_label(user) -> str:
     return name
 
 
+def replies_to(message, user) -> bool:
+    """Whether the message is a Discord reply to one of `user`'s messages."""
+    resolved = getattr(message.reference, "resolved", None)
+    return user is not None and getattr(resolved, "author", None) == user
+
+
 def user_turn(author, content: str, replied=None) -> str:
     """The current message as the AI sees it, with the replied-to text when there is one."""
     header = f"message from {speaker_label(author)}"
