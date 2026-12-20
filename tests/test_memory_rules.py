@@ -76,14 +76,14 @@ def test_name_add_ambiguous_member_name_stays_unlinked():
     assert row["user_id"] is None and run(store.get_links(G)) == {}
 
 
-@pytest.mark.parametrize("subject, name, content, expected", [
-    ("self", None, "goes by nova", RORY),
-    ("name", "milo", "goes by nova", MILO),
-    ("self", None, "Goes by Nova.", RORY),
+@pytest.mark.parametrize("subject, name, content, expected, text", [
+    ("self", None, "goes by nova", RORY, "call me nova"),
+    ("name", "milo", "goes by nova", MILO, "milo goes by nova now"),
+    ("self", None, "Goes by Nova.", RORY, "call me nova"),
 ])
-def test_goes_by_becomes_a_name_link(subject, name, content, expected):
+def test_goes_by_becomes_a_name_link(subject, name, content, expected, text):
     store = FakeStore()
-    m = qmsg(1, content="call me nova")
+    m = qmsg(1, content=text)
     run(apply_ops([Op("add", 1, subject=subject, name=name, content=content)], context(m), store))
     assert store.facts() == []
     assert run(store.get_links(G))["nova"] == expected
@@ -299,7 +299,8 @@ def test_react_ids():
     store = FakeStore()
     existing = run(store.add_memory(G, MILO, "milo", "fact", "old", False, TESS, None))
     gone = run(store.add_memory(G, MILO, "milo", "fact", "gone", False, TESS, None))
-    msgs = [qmsg(1, content="i like tea"), qmsg(2), qmsg(3, mention_ids=[MILO]), qmsg(4)]
+    msgs = [qmsg(1, content="i like tea"), qmsg(2, content="milo has a new one"),
+            qmsg(3, mention_ids=[MILO]), qmsg(4, content="milo dropped it")]
     ops = [
         Op("add", 1, subject="self", content="likes tea"),
         Op("update", 2, memory_id=existing, content="new", joke=False),
@@ -406,3 +407,63 @@ def test_direct_name_add_creates_profile():
     assert row["name"] == "milo" and row["user_id"] is None
     assert reacts == [1]
     assert [m["content"] for m in run(recall(G, "milo", RORY, store))] == ["keeper of the royal llamas"]
+
+
+def test_name_add_dropped_when_message_does_not_name_them():
+    store = FakeStore()
+    m = qmsg(1, author_id=TESS, content="lol yeah he's moving to osaka")
+    run(apply_ops([Op("add", 1, subject="name", name="milo", content="moving to osaka")], context(m), store))
+    assert store.facts() == []
+
+
+def test_name_add_allowed_for_reply_target():
+    store = FakeStore()
+    m = qmsg(1, author_id=TESS, content="wait you're moving to osaka?", reply_to=MILO)
+    run(apply_ops([Op("add", 1, subject="name", name="milo", content="moving to osaka")], context(m), store))
+    assert [r["user_id"] for r in store.facts()] == [MILO]
+
+
+@pytest.mark.parametrize("name, content, saved", [
+    ("ben", "paruru, benny got a dog", 0),
+    ("big ben", "paruru, big ben got a dog", 1),
+])
+def test_name_add_matches_whole_words(name, content, saved):
+    store = FakeStore()
+    m = qmsg(1, content=content)
+    m.direct = True
+    run(apply_ops([Op("add", 1, subject="name", name=name, content="got a dog")], context(m, members={}), store))
+    assert len(store.facts()) == saved
+
+
+def test_update_dropped_when_message_does_not_point_at_owner():
+    store = FakeStore()
+    row = run(store.add_memory(G, MILO, "milo", "fact", "lives in leeds", False, TESS, None))
+    m = qmsg(1, author_id=TESS, content="nah she moved to york")
+    run(apply_ops([Op("update", 1, memory_id=row, content="lives in york")], context(m), store))
+    assert store.rows[row]["content"] == "lives in leeds"
+
+
+def test_update_allowed_by_linked_alias():
+    store = FakeStore()
+    run(store.link_name(G, "nova", MILO, MILO, None))
+    row = run(store.add_memory(G, MILO, None, "fact", "lives in leeds", False, TESS, None))
+    m = qmsg(1, author_id=TESS, content="nova moved to york")
+    run(apply_ops([Op("update", 1, memory_id=row, content="lives in york")], context(m), store))
+    assert store.rows[row]["content"] == "lives in york"
+
+
+def test_forget_dropped_when_message_does_not_point_at_owner():
+    store = FakeStore()
+    row = run(store.add_memory(G, MILO, "milo", "fact", "plays chess", False, TESS, None))
+    m = qmsg(1, author_id=TESS, content="not anymore")
+    run(apply_ops([Op("forget", 1, memory_id=row)], context(m), store))
+    assert row in store.rows
+
+
+def test_link_merge_skips_facts_the_person_already_has():
+    store = FakeStore()
+    run(store.add_memory(G, MILO, None, "fact", "plays croquet", False, MILO, None))
+    run(store.add_memory(G, None, "milo", "fact", "Plays croquet.", False, TESS, None))
+    run(store.add_memory(G, None, "milo", "fact", "hates cilantro", False, TESS, None))
+    run(store.link_name(G, "milo", MILO, TESS, None))
+    assert sorted(r["content"] for r in store.facts()) == ["hates cilantro", "plays croquet"]

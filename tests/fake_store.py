@@ -2,6 +2,8 @@
 
 import itertools
 
+from utils.memory_rules import _fact_key
+
 
 class UniqueViolation(Exception):
     pass
@@ -69,6 +71,20 @@ class FakeStore:
         memory_id = await self.add_memory(
             guild_id, user_id, name, "name", name, False, added_by, source_message_id
         )
+        known = {
+            _fact_key(r["content"])
+            for r in self.rows.values()
+            if r["guild_id"] == guild_id and r["user_id"] == user_id and r["kind"] == "fact"
+        }
+        for memory in list(self.rows.values()):
+            if (
+                memory["guild_id"] == guild_id
+                and memory["name"] == name
+                and memory["user_id"] is None
+                and memory["kind"] == "fact"
+                and _fact_key(memory["content"]) in known
+            ):
+                del self.rows[memory["id"]]
         for r in self.rows.values():
             if r["guild_id"] == guild_id and r["name"] == name and r["user_id"] is None:
                 r["user_id"] = user_id

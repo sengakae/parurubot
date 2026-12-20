@@ -497,6 +497,19 @@ async def link_name(guild_id, name, user_id, added_by, source_message_id):
                 added_by,
                 source_message_id,
             )
+            # same normalization as memory_rules._fact_key
+            await conn.execute(
+                """
+                DELETE FROM memories f USING memories u
+                WHERE f.guild_id = $1 AND f.name = $2 AND f.user_id IS NULL AND f.kind = 'fact'
+                  AND u.guild_id = $1 AND u.user_id = $3 AND u.kind = 'fact'
+                  AND btrim(regexp_replace(rtrim(lower(f.content), '.!? '), '\\s+', ' ', 'g'))
+                    = btrim(regexp_replace(rtrim(lower(u.content), '.!? '), '\\s+', ' ', 'g'))
+                """,
+                guild_id,
+                name,
+                user_id,
+            )
             await conn.execute(
                 "UPDATE memories SET user_id = $3 "
                 "WHERE guild_id = $1 AND name = $2 AND user_id IS NULL",

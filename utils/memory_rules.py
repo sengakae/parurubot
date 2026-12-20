@@ -5,6 +5,7 @@ is the db module in production and a fake in tests.
 """
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -15,7 +16,7 @@ from utils.memory_queue import QueuedMessage
 logger = logging.getLogger(__name__)
 
 # Names permanently bound to one account; nobody else can be linked to them.
-LOCKED_NAMES: dict[str, int] = {"sengakae": PARTNER_USER_ID}
+LOCKED_NAMES: dict[str, int] = {"sengakae": PARTNER_USER_ID, "eds": PARTNER_USER_ID}
 
 MAX_NAME_LENGTH = 32
 SELF_WORDS = {"me", "myself"}
@@ -63,6 +64,18 @@ def _tied_to(user_id, msg) -> bool:
     return user_id in (msg.author_id, msg.reply_to_author_id) or user_id in msg.mention_ids
 
 
+def _points_at(msg, user_id, names) -> bool:
+    """The message itself is about this person: by, replying to or mentioning them,
+    or naming them as a whole word. Context from other messages doesn't count."""
+    if user_id is not None and _tied_to(user_id, msg):
+        return True
+    text = msg.content.casefold()
+    return any(
+        name in msg.mention_names or re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text)
+        for name in names
+    )
+
+
 async def _owned_memory(guild_id, memory_id, store):
     if memory_id is None:
         return None
@@ -92,6 +105,8 @@ async def _apply_add(op, msg, ctx, store) -> bool:
             or links.get(name)
             or ctx.member_names.get(name)
         )
+        if not _points_at(msg, user_id, {name}):
+            return False
         if user_id is None:
             addressed = op.addressed and name in msg.content.casefold()
             # Told straight to paruru: a new name starts its own profile.
@@ -133,6 +148,12 @@ async def _apply_add(op, msg, ctx, store) -> bool:
 async def _apply_update_or_forget(op, msg, ctx, store) -> bool:
     row = await _owned_memory(ctx.guild_id, op.memory_id, store)
     if row is None:
+        return False
+    names = {row["name"]} if row["name"] else set()
+    if row["user_id"] is not None:
+        links = await store.get_links(ctx.guild_id)
+        names |= {n for n, uid in (*links.items(), *ctx.member_names.items()) if uid == row["user_id"]}
+    if not _points_at(msg, row["user_id"], names):
         return False
     owner_added = row["user_id"] is not None and row["added_by"] == row["user_id"]
     if owner_added and msg.author_id != row["user_id"]:
