@@ -28,6 +28,7 @@ What to remember
 Who it is about
 - About the speaker ("i'm moving to osaka"): subject "self".
 - About someone else: subject "name" with the name as written ("ben"). For an @mentioned person, use the name exactly as it appears after the @.
+- A fact about someone else needs that person named, @mentioned, or replied to in the same message. Skip it when who it is about only comes from other messages: pronouns ("he's moving"), "same", "me too", or an answer to a question someone else asked.
 - Messages marked (to paruru) were said to you directly. Remember facts stated in them about any named person, even a name that isn't a known member; it starts a new profile. Most of these are questions or requests, which have nothing to remember.
 - Only people in this server: linked names, server member names, or a name someone speaks to directly (then set addressed true). Drop celebrities, characters, and other outsiders.
 - If a name could be a famous person, weigh in order: whether the name belongs to someone here; how it is written (a lowercase first name is a friend, a full name or surname is usually famous); whether that person is in the conversation; whether the claim is actually true of a well-known person. If still unsure, treat it as the server member.
@@ -36,7 +37,7 @@ Jokes
 - Keep jokes and running bits, with joke true. Signals: laughing reactions or replies ("lmao", skull emoji), the person denying it, or a claim that is implausible next to what is already known.
 
 Changing memory
-- If something already remembered changed, use update with that memory's id. If it is no longer true, use forget. Never add a duplicate of an existing memory.
+- If something already remembered changed, use update with that memory's id. If it is no longer true, use forget. Never add a duplicate of an existing memory: if one already says the same thing in other words ("likes ramen" vs "loves ramen"), update it instead.
 - link a name to a person only when one message says it directly: they name themselves ("i'm ben"), or the message replies to or @mentions them while calling them that ("that's ben", "thanks ben" as a reply). Who answers or speaks next proves nothing: anyone can respond to a message about anyone else. user_id must be the message's author, its reply target, or a mention.
 - Every op needs the message_id of the new message that caused it.
 """

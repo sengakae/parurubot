@@ -16,7 +16,7 @@ from utils.memory_queue import QueuedMessage
 logger = logging.getLogger(__name__)
 
 # Names permanently bound to one account; nobody else can be linked to them.
-LOCKED_NAMES: dict[str, int] = {"sengakae": PARTNER_USER_ID}
+LOCKED_NAMES: dict[str, int] = {"sengakae": PARTNER_USER_ID, "eds": PARTNER_USER_ID}
 
 MAX_NAME_LENGTH = 32
 SELF_WORDS = {"me", "myself"}
