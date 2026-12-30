@@ -375,6 +375,19 @@ class SignupView(discord.ui.View):
         return embed
 
 
+def signup_error(title: str, cap: int | None) -> str | None:
+    """Why a signup sheet can't be made with this title and cap, or None."""
+    if not title:
+        return "A title is required."
+    if len(title) > 256:
+        return "Title must be 256 characters or fewer."
+    if cap is not None and cap < 1:
+        return "Cap must be at least 1."
+    if cap is not None and cap > 500:
+        return "Cap must be 500 or fewer."
+    return None
+
+
 class SignupCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -461,12 +474,6 @@ class SignupCog(commands.Cog):
         cap = None
         if parts[0].isdigit():
             cap = int(parts[0])
-            if cap < 1:
-                await ctx.send("Cap must be at least 1.")
-                return
-            if cap > 500:
-                await ctx.send("Cap must be 500 or fewer.")
-                return
             title = parts[1].strip() if len(parts) > 1 else ""
         else:
             title = parts[0].strip()
@@ -477,20 +484,22 @@ class SignupCog(commands.Cog):
             )
             return
 
-        if len(title) > 256:
-            await ctx.send("Title must be 256 characters or fewer.")
+        error = signup_error(title, cap)
+        if error:
+            await ctx.send(error)
             return
+        await self.create_signup(ctx.channel, ctx.author, title, cap)
 
-        message = await ctx.send(
-            embed=build_empty_signup_embed(
-                title, ctx.author.display_name, cap=cap
-            )
+    async def create_signup(self, channel, author, title: str, cap: int | None = None):
+        """Post a signup sheet in `channel`, owned by `author`. Check signup_error first."""
+        message = await channel.send(
+            embed=build_empty_signup_embed(title, author.display_name, cap=cap)
         )
         view = SignupView(
             title,
-            ctx.author.id,
-            ctx.author.display_name,
-            ctx.channel.id,
+            author.id,
+            author.display_name,
+            channel.id,
             message.id,
             cap=cap,
         )

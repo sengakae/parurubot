@@ -16,6 +16,7 @@ import discord
 
 import db
 from cogs.memories import send_aboutme
+from cogs.signup import signup_error
 from utils.ai import (MODEL, _generate_with_error_retry, extract_response_text,
                       grounding_config, summarize_channel, url_context_config)
 from utils.links import extract_links
@@ -49,6 +50,8 @@ TOOL_GUIDANCE = (
     "given (it is a Discord timestamp that renders in their local time). "
     "Use recall_person when someone asks about a person (or about themselves, with name \"me\"). "
     "Memories marked joke are running bits: bring them up playfully, never state them as fact. "
+    "Use create_signup_sheet when someone asks for a signup sheet or sign-up list, and only "
+    "pass cap when they give a limit. "
     "Use show_my_memories when someone asks to see their memories, and link_name when the "
     "admin tells you \"@user is <name>\". "
     "Don't call tools for casual chat. "
@@ -185,6 +188,24 @@ TOOL_DECLARATIONS = [
                 "name": {"type": "string", "description": "A name, or \"me\"."}
             },
             "required": ["name"],
+        },
+    },
+    {
+        "name": "create_signup_sheet",
+        "description": (
+            "Post a signup sheet with join and leave buttons in this channel, owned by the "
+            "person talking to you."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "What people are signing up for."},
+                "cap": {
+                    "type": "integer",
+                    "description": "Optional limit on people, guests included (1-500).",
+                },
+            },
+            "required": ["title"],
         },
     },
     {
@@ -348,6 +369,20 @@ async def get_weather(ctx, city):
     return weather
 
 
+async def create_signup_sheet(ctx, title, cap=None):
+    cog = ctx.bot.get_cog("SignupCog")
+    if cog is None:
+        raise RuntimeError("Signup sheets are not available right now.")
+    title = (title or "").strip()
+    cap = int(cap) if cap is not None else None
+    error = signup_error(title, cap)
+    if error:
+        return {"error": error}
+    await cog.create_signup(ctx.message.channel, ctx.message.author, title, cap)
+    ctx.actions.append(f"posted signup sheet: {title}")
+    return {"result": "posted", "title": title, "cap": cap}
+
+
 def _remind_cog(ctx):
     cog = ctx.bot.get_cog("RemindMeCog")
     if cog is None:
@@ -503,6 +538,7 @@ HANDLERS = {
     "cancel_reminder": cancel_reminder,
     "read_recent_messages": read_recent_messages,
     "recall_person": recall_person,
+    "create_signup_sheet": create_signup_sheet,
     "show_my_memories": show_my_memories,
     "link_name": link_name,
 }
